@@ -14,6 +14,7 @@ ever change is MODEL_NAME below.
 """
 
 import json
+import time
 from pathlib import Path
 
 import streamlit as st
@@ -33,18 +34,42 @@ STATUS_OPTIONS = ["Ready", "Blocked", "Needs clarification"]
 # STEP 2 — talking to the AI
 # ---------------------------------------------------------------------------
 def analyze(transcript: str, api_key: str) -> dict:
-    """Send prompt + transcript to Gemini and return the parsed JSON."""
+    """Send prompt + transcript to Gemini and return the parsed JSON.
+
+    Resilience rule (learned from a live 503 incident): the free tier
+    sometimes answers "503 UNAVAILABLE — high demand". That is temporary,
+    so we retry automatically — 3 attempts, waiting 20s then 45s between
+    them. Every other error (bad key, missing model) fails immediately:
+    retrying those would just waste the user's time.
+    """
     prompt = PROMPT_PATH.read_text(encoding="utf-8")
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=prompt + "\n\n=== TRANSCRIPT ===\n" + transcript,
-        # This one setting is "structured output": the model is told its
-        # reply must be valid JSON, not prose. That's what lets the app
-        # edit field-by-field instead of showing one wall of text.
-        config={"response_mime_type": "application/json"},
-    )
-    return json.loads(response.text)
+
+    last_error = None
+    for wait_seconds in (0, 20, 45):          # 3 attempts total
+        if wait_seconds:
+            time.sleep(wait_seconds)          # pause before retrying
+        try:
+            response = client.models.generate_content(
+                model=MODEL_NAME,
+                contents=prompt + "\n\n=== TRANSCRIPT ===\n" + transcript,
+                # This one setting is "structured output": the model is told
+                # its reply must be valid JSON, not prose. That's what lets
+                # the app edit field-by-field instead of showing a wall of text.
+                config={"response_mime_type": "application/json"},
+            )
+            return json.loads(response.text)
+        except json.JSONDecodeError:
+            raise                             # broken JSON is not an overload
+        except Exception as e:
+            last_error = e
+            if "503" not in str(e) and "UNAVAILABLE" not in str(e):
+                raise                         # only retry temporary overloads
+
+    raise RuntimeError(
+        "Gemini is overloaded and 3 automatic retries didn't get through. "
+        "Give it a few minutes and click Analyze again."
+    ) from last_error
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +152,7 @@ if st.button("Analyze transcript", type="primary", disabled=not transcript):
     if not api_key:
         st.error("Add your Gemini API key in the sidebar first (free at aistudio.google.com).")
         st.stop()
-    with st.spinner("Analyzing... (usually 10–30 seconds)"):
+    with st.spinner("Analyzing... (10–30 seconds; auto-retries up to 2× if Gemini is busy)"):
         try:
             result = analyze(transcript, api_key)
             st.session_state["result"] = result
