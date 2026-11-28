@@ -21,7 +21,7 @@ from google import genai
 
 # The Gemini model the app calls. Free-tier friendly.
 # If Google renames things one day, this is the single line to update.
-MODEL_NAME = "gemini-2.5-flash"
+MODEL_NAME = "gemini-3.8-flash"
 
 # The prompt file must sit in the same folder as this app.
 PROMPT_PATH = Path(__file__).parent / "prompt_v04.txt"
