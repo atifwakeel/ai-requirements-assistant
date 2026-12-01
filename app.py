@@ -130,18 +130,25 @@ def to_markdown(data: dict) -> str:
 # ---------------------------------------------------------------------------
 CSS = """
 <style>
+/* Solid saturated chips with white text — identifiable on ANY background.
+   (v2.1 fix: the first version used pale backgrounds + dark text, which
+   washed out in dark mode. Accessibility defect found in UAT by the PO.) */
 .badge {padding: 2px 10px; border-radius: 12px; font-size: 12px;
-        font-weight: 600; display: inline-block; white-space: nowrap;}
-.badge-ready    {background: #e6f4ea; color: #137333;}
-.badge-blocked  {background: #fce8e6; color: #c5221f;}
-.badge-clarify  {background: #fef7e0; color: #b06000;}
-.badge-blocker  {background: #fce8e6; color: #c5221f;}
-.badge-normal   {background: #e8eaed; color: #3c4043;}
-.tag-stated     {background: #e8f0fe; color: #1a56db;}
-.tag-inferred   {background: #f3e8fd; color: #9333c0;}
-.level-chip     {background: #e8f0fe; color: #1a56db;}
-.chip-id        {background: #f1f3f4; color: #3c4043; font-family: monospace;}
-blockquote {margin: 4px 0; color: #5f6368; font-style: italic;}
+        font-weight: 700; color: #ffffff; display: inline-block;
+        white-space: nowrap;}
+.badge-ready    {background: #1e7e34;}
+.badge-blocked  {background: #c5221f;}
+.badge-clarify  {background: #b06000;}
+.badge-blocker  {background: #c5221f;}
+.badge-normal   {background: #5f6368;}
+.tag-stated     {background: #1a56db;}
+.tag-inferred   {background: #7e22ce;}
+.level-chip     {background: #1a56db;}
+.chip-id        {background: #5f6368; font-family: monospace;}
+/* Mid-gray quote styling stays readable on both light and dark themes. */
+blockquote {margin: 4px 0; padding-left: 10px;
+            border-left: 3px solid #9aa0a6;
+            color: #7a8088; font-style: italic;}
 </style>
 """
 
