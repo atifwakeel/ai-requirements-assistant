@@ -1,0 +1,47 @@
+Sample stakeholder sync — Retail Returns Portal (synthetic, for demo use)
+
+Ravi (Product Manager): Thanks everyone for joining. We've talked about
+this returns portal for weeks, so let me just start. Customers today
+have to call the support line to return anything bought online. It's
+painful for them and expensive for us — support tells me roughly 40% of
+their call volume is returns-related.
+
+Priya (Operations Lead): Can confirm. And every return call ends with an
+agent creating a return label manually in the legacy system. So the
+portal should let a customer submit a return request themselves, pick a
+reason — wrong size, damaged, changed mind — and get a shipping label
+immediately without calling anyone.
+
+Ravi: Right. One thing though — refunds. Once we receive the item back,
+how fast does the money go back to the customer? Finance mentioned a
+timeline last month but I don't have it in front of me.
+
+Elena (Finance): Yes, we set that policy, and it changed after the new
+payment provider came in — I don't remember the exact days offhand, I
+think it's on the policy page. It's short, customers shouldn't wait long.
+
+Priya: Also, high-value items. Anything expensive that comes back needs
+a warehouse inspection before we approve the refund. We learned that
+the hard way with electronics last year.
+
+Ravi: Good one. What counts as "high-value", though?
+
+Priya: We had a threshold... it was defined by the Asset Protection
+team. I want to say it was somewhere in the hundreds, but honestly I'd
+have to check — they own that number.
+
+Ravi: Okay, noted, we'll confirm with them. What else — notifications.
+Customers should know where their return is. Right now they call to ask
+"did you get my package?" and that's another chunk of support calls.
+
+Priya: Oh, and the portal needs to feel effortless. Quick. Customers
+drop off if a page drags, especially on mobile. No numbers, just... it
+should feel instant.
+
+Ravi: Fair, we'll have to pin that down with engineering. Last thing —
+scope. This is only for online purchases. In-store purchases are
+returned at the counter, that stays as-is, and we're not touching
+exchange flows this quarter.
+
+Priya: Works for me. I'll pull the return-volume stats for the business
+case.
