@@ -1,22 +1,19 @@
 """
-AI Requirements Assistant — Level 2 app (v2 redesign)
-------------------------------------------------------
-Same four-step engine as v1 — nothing below STEP 2 changed:
+AI Requirements Assistant — Level 3 app (v3.0, traceability)
+-------------------------------------------------------------
+Same four-step engine as before:
 
   1. INPUT    — a BA pastes a transcript, uploads a file, or clicks
                 "Load sample" to try the tool instantly
-  2. SEND     — we load prompt_v04.txt, attach the transcript, call the
-                Gemini API, and ask for the answer as strict JSON
-  3. DISPLAY  — results render as cards in 6 tabs (Stitch design,
-                adapted to what Streamlit can actually draw)
-  4. EXPORT   — the result downloads as JSON or Markdown
-
-New in v2 (Tier 1 scope, approved by the product owner):
-  - two-column layout: transcript left, artifacts right
-  - 6 tabs with status badges, filter chips, and card layout
-  - word counter, Clear input button (anti-contamination),
-    Load sample button (demo mode — safe synthetic transcript)
-  - Edit mode toggle in the sidebar: card view <-> editable fields
+  2. SEND     — we number the transcript's lines, load prompt_v05.txt,
+                call the Gemini API, and ask for strict JSON
+  3. VERIFY   — NEW IN LEVEL 3: pure-Python check that every quoted
+                source actually exists at the cited line numbers
+                (this catches hallucinated quotes automatically)
+  4. DISPLAY  — results render as cards in 6 tabs, each with a
+                Verified / Mis-cited / Unverified chip and a
+                line-referenced source panel
+  5. EXPORT   — the result downloads as JSON or Markdown
 
 You never need to edit this file to use the app. The only line you might
 ever change is MODEL_NAME below.
@@ -34,17 +31,29 @@ from google import genai
 MODEL_NAME = "gemini-3.8-flash"
 
 # These files must sit in the same folder as this app.
-PROMPT_PATH = Path(__file__).parent / "prompt_v04.txt"
+PROMPT_PATH = Path(__file__).parent / "prompt_v05.txt"
 SAMPLE_PATH = Path(__file__).parent / "sample_transcript.txt"
 
 STATUS_OPTIONS = ["Ready", "Blocked", "Needs clarification"]
 
 
 # ---------------------------------------------------------------------------
-# STEP 2 — talking to the AI  (unchanged from v1: it works, don't touch it)
+# STEP 2 — talking to the AI
 # ---------------------------------------------------------------------------
+def number_lines(transcript: str) -> str:
+    """Prepend line numbers so the AI can cite its sources.
+
+    'Farah: Fraud is urgent...' becomes 'L012: Farah: Fraud is urgent...'.
+    The AI is told (prompt v0.5) to return those numbers as source_lines —
+    that's what makes verification possible afterwards.
+    """
+    return "\n".join(
+        f"L{i+1:03d}: {line}" for i, line in enumerate(transcript.splitlines())
+    )
+
+
 def analyze(transcript: str, api_key: str) -> dict:
-    """Send prompt + transcript to Gemini and return the parsed JSON.
+    """Send prompt + line-numbered transcript to Gemini; return parsed JSON.
 
     Resilience rule (learned from a live 503 incident): the free tier
     sometimes answers "503 UNAVAILABLE — high demand". That is temporary,
@@ -62,7 +71,7 @@ def analyze(transcript: str, api_key: str) -> dict:
         try:
             response = client.models.generate_content(
                 model=MODEL_NAME,
-                contents=prompt + "\n\n=== TRANSCRIPT ===\n" + transcript,
+                contents=prompt + "\n\n=== TRANSCRIPT ===\n" + number_lines(transcript),
                 # This one setting is "structured output": the model is told
                 # its reply must be valid JSON, not prose.
                 config={"response_mime_type": "application/json"},
@@ -79,6 +88,52 @@ def analyze(transcript: str, api_key: str) -> dict:
         "Gemini is overloaded and 3 automatic retries didn't get through. "
         "Give it a few minutes and click Analyze again."
     ) from last_error
+
+
+# ---------------------------------------------------------------------------
+# STEP 3 — VERIFICATION (Level 3): does each quote exist at its cited lines?
+# Pure Python, no AI involved — which is exactly why it's trustworthy.
+# Product-owner decision (signed off): "normalized match" — case,
+# whitespace and punctuation are ignored before comparing.
+# ---------------------------------------------------------------------------
+def normalize(text: str) -> str:
+    """Lowercase, strip punctuation, collapse whitespace — so a harmless
+    reformat ('fast. Snappy.') doesn't flag as a fake quote."""
+    return " ".join("".join(c.lower() if c.isalnum() else " " for c in text).split())
+
+
+def check_citation(quote: str, cited_lines: list, transcript_lines: list) -> str:
+    """Classify one artifact's citation. Three possible verdicts:
+
+      'verified'   — quote found in the cited lines (all good)
+      'miscited'   — quote exists in the transcript, but NOT at the cited
+                     lines (the AI pointed at the wrong place — drift)
+      'unverified' — quote not found anywhere in the transcript
+                     (likely invented — hallucination alarm)
+    """
+    nq = normalize(quote or "")
+    if not nq:
+        return "unverified"
+    valid = [i for i in (cited_lines or []) if isinstance(i, int) and 1 <= i <= len(transcript_lines)]
+    cited_text = normalize(" ".join(transcript_lines[i - 1] for i in valid))
+    if nq in cited_text:
+        return "verified"
+    if nq in normalize("\n".join(transcript_lines)):
+        return "miscited"
+    return "unverified"
+
+
+def verify_all(data: dict, transcript_lines: list) -> dict:
+    """Run check_citation over every story and open question.
+    Returns {item_id: verdict}, e.g. {'US-1': 'verified', 'Q1': 'miscited'}."""
+    verdicts = {}
+    for s in data.get("user_stories", []):
+        verdicts[s.get("id", "?")] = check_citation(
+            s.get("source_quote", ""), s.get("source_lines", []), transcript_lines)
+    for q in data.get("open_questions", []):
+        verdicts[q.get("id", "?")] = check_citation(
+            q.get("quote", ""), q.get("source_lines", []), transcript_lines)
+    return verdicts
 
 
 # ---------------------------------------------------------------------------
@@ -145,10 +200,12 @@ CSS = """
 .tag-inferred   {background: #7e22ce;}
 .level-chip     {background: #1a56db;}
 .chip-id        {background: #5f6368; font-family: monospace;}
-/* Mid-gray quote styling stays readable on both light and dark themes. */
+/* Deep indigo quotes: darker for contrast, and a distinct hue so source
+   quotes can't be confused with the black user-story text around them.
+   (v2.2 fix from PO feedback: gray-on-white quotes were unreadable.) */
 blockquote {margin: 4px 0; padding-left: 10px;
-            border-left: 3px solid #9aa0a6;
-            color: #7a8088; font-style: italic;}
+            border-left: 3px solid #6366f1;
+            color: #3730a3; font-style: italic;}
 </style>
 """
 
@@ -196,7 +253,7 @@ with st.sidebar:
     edit_mode = st.toggle("Edit mode", value=False,
                           help="Switch from card view to editable fields. Your edits are what gets exported.")
     st.markdown("---")
-    st.caption(f"Prompt version: v0.4 · Model: {MODEL_NAME}")
+    st.caption(f"Prompt version: v0.5 (traceability) · Model: {MODEL_NAME}")
     st.caption("Design: Tier 1 (Stitch reference, adapted to Streamlit)")
 
 
@@ -274,6 +331,9 @@ with left:
         with st.spinner("Analyzing… (10–30 seconds; auto-retries up to 2× if Gemini is busy)"):
             try:
                 st.session_state["result"] = analyze(transcript, api_key)
+                # Keep the raw lines — the verifier needs them to check
+                # every citation the AI claims.
+                st.session_state["transcript_lines"] = transcript.splitlines()
             except json.JSONDecodeError:
                 st.error("The AI reply wasn't valid JSON. Click Analyze once more — if it repeats, tell your coach.")
                 st.stop()
@@ -285,23 +345,48 @@ with left:
 # ---------------------------------------------------------------------------
 # STEP 3 — right column: the 6 tabs of artifacts
 # ---------------------------------------------------------------------------
-def show_story_card(s: dict, data: dict, idx: int):
-    """One user story as a card: status badge, story, source quote, owner,
-    and its acceptance criteria folded underneath."""
+VERDICT_CHIP = {   # verification verdict -> (label, badge css class)
+    "verified":   ("Verified", "badge-ready"),
+    "miscited":   ("Mis-cited", "badge-clarify"),
+    "unverified": ("Unverified", "badge-blocked"),
+}
+
+
+def source_panel(item: dict, quote_key: str, transcript_lines: list, verdict: str):
+    """Expandable panel showing the exact transcript lines an item cites —
+    the visible half of traceability (the verifier chip is the other half)."""
+    cited = [i for i in (item.get("source_lines") or [])
+             if isinstance(i, int) and 1 <= i <= len(transcript_lines)]
+    if not cited:
+        if verdict != "verified":
+            st.caption("⚠️ No valid source lines were cited for this item.")
+        return
+    label = f"Source: line{'s' if len(cited) > 1 else ''} " + ", ".join(f"L{i:03d}" for i in cited)
+    with st.expander(label):
+        for i in cited:
+            st.markdown(f"`L{i:03d}` {transcript_lines[i - 1]}")
+
+
+def show_story_card(s: dict, data: dict, transcript_lines: list, verdict: str):
+    """One user story as a card: status badge, verification chip, story,
+    source quote, owner, line-referenced source panel, acceptance criteria."""
     status_class = {
         "Ready": "badge-ready",
         "Blocked": "badge-blocked",
         "Needs clarification": "badge-clarify",
     }.get(s["status"], "badge-normal")
+    vlabel, vclass = VERDICT_CHIP[verdict]
 
     st.markdown(
         f'<span class="badge chip-id">{s["id"]}</span> '
-        f'<span class="badge {status_class}">{s["status"]}</span>',
+        f'<span class="badge {status_class}">{s["status"]}</span> '
+        f'<span class="badge {vclass}">{vlabel}</span>',
         unsafe_allow_html=True,
     )
     st.markdown(f"**{s['story']}**")
     st.markdown(f"> “{s['source_quote']}”", unsafe_allow_html=True)
     st.caption(f"Owner: {s['owner']}")
+    source_panel(s, "source_quote", transcript_lines, verdict)
 
     # Acceptance criteria live with their story (design decision: ACs fold
     # into story cards instead of being a separate tab).
@@ -317,9 +402,26 @@ def show_story_card(s: dict, data: dict, idx: int):
 with right:
     if "result" in st.session_state and st.session_state["result"]:
         data = st.session_state["result"]
+        tlines = st.session_state.get("transcript_lines", [])
+        verdicts = verify_all(data, tlines) if tlines else {}
 
         if edit_mode:
             st.warning("Edit mode — changes here are what exports. Switch back to review as cards.")
+        elif verdicts:
+            # Traceability summary — the quality-score seed for Phase B.
+            total = len(verdicts)
+            v = sum(1 for x in verdicts.values() if x == "verified")
+            m = sum(1 for x in verdicts.values() if x == "miscited")
+            u = sum(1 for x in verdicts.values() if x == "unverified")
+            st.markdown(
+                f"**Traceability check:** "
+                f'<span class="badge badge-ready">Verified {v}/{total}</span> '
+                + (f'<span class="badge badge-clarify">Mis-cited {m}</span> ' if m else "")
+                + (f'<span class="badge badge-blocked">Unverified {u}</span>' if u else ""),
+                unsafe_allow_html=True,
+            )
+            if u or m:
+                st.caption("Mis-cited = quote exists but lines are wrong · Unverified = quote not found in the source (possible hallucination)")
 
         tabs = st.tabs([
             "Context Summary", "User Stories", "Business Rules",
@@ -378,7 +480,7 @@ with right:
                     st.info(f"No stories with status “{flt}”.")
                 for i, s in enumerate(shown):
                     with st.container(border=True):
-                        show_story_card(s, data, i)
+                        show_story_card(s, data, tlines, verdicts.get(s["id"], "unverified"))
 
         # --- TAB 3: Business Rules ----------------------------------------
         with tabs[2]:
@@ -429,10 +531,15 @@ with right:
                 for q in data["open_questions"]:
                     with st.container(border=True):
                         sev = badge("Blocker", "badge-blocker") if q["blocking"] else badge("Normal", "badge-normal")
-                        st.markdown(f'<span class="badge chip-id">{q["id"]}</span> {sev}', unsafe_allow_html=True)
+                        vlabel, vclass = VERDICT_CHIP[verdicts.get(q["id"], "unverified")]
+                        st.markdown(
+                            f'<span class="badge chip-id">{q["id"]}</span> {sev} '
+                            f'<span class="badge {vclass}">{vlabel}</span>',
+                            unsafe_allow_html=True)
                         st.markdown(f"**{q['question']}**")
                         st.markdown(f"> “{q['quote']}” — *{q['speaker']}*", unsafe_allow_html=True)
                         st.caption(f"Follow-up: {q['follow_up']}")
+                        source_panel(q, "quote", tlines, verdicts.get(q["id"], "unverified"))
 
         # --- TAB 6: Assumptions -------------------------------------------
         with tabs[5]:
