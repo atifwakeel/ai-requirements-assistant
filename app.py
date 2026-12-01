@@ -1,13 +1,22 @@
 """
-AI Requirements Assistant — Level 2 app
-----------------------------------------
-What this file does, in four steps (same flow you did by hand in Level 1):
+AI Requirements Assistant — Level 2 app (v2 redesign)
+------------------------------------------------------
+Same four-step engine as v1 — nothing below STEP 2 changed:
 
-  1. INPUT    — a BA pastes a transcript or uploads a .txt file
+  1. INPUT    — a BA pastes a transcript, uploads a file, or clicks
+                "Load sample" to try the tool instantly
   2. SEND     — we load prompt_v04.txt, attach the transcript, call the
                 Gemini API, and ask for the answer as strict JSON
-  3. DISPLAY  — we unpack the JSON into editable on-screen fields
-  4. EXPORT   — the edited result downloads as JSON or Markdown
+  3. DISPLAY  — results render as cards in 6 tabs (Stitch design,
+                adapted to what Streamlit can actually draw)
+  4. EXPORT   — the result downloads as JSON or Markdown
+
+New in v2 (Tier 1 scope, approved by the product owner):
+  - two-column layout: transcript left, artifacts right
+  - 6 tabs with status badges, filter chips, and card layout
+  - word counter, Clear input button (anti-contamination),
+    Load sample button (demo mode — safe synthetic transcript)
+  - Edit mode toggle in the sidebar: card view <-> editable fields
 
 You never need to edit this file to use the app. The only line you might
 ever change is MODEL_NAME below.
@@ -24,14 +33,15 @@ from google import genai
 # If Google renames things one day, this is the single line to update.
 MODEL_NAME = "gemini-3.8-flash"
 
-# The prompt file must sit in the same folder as this app.
+# These files must sit in the same folder as this app.
 PROMPT_PATH = Path(__file__).parent / "prompt_v04.txt"
+SAMPLE_PATH = Path(__file__).parent / "sample_transcript.txt"
 
 STATUS_OPTIONS = ["Ready", "Blocked", "Needs clarification"]
 
 
 # ---------------------------------------------------------------------------
-# STEP 2 — talking to the AI
+# STEP 2 — talking to the AI  (unchanged from v1: it works, don't touch it)
 # ---------------------------------------------------------------------------
 def analyze(transcript: str, api_key: str) -> dict:
     """Send prompt + transcript to Gemini and return the parsed JSON.
@@ -54,8 +64,7 @@ def analyze(transcript: str, api_key: str) -> dict:
                 model=MODEL_NAME,
                 contents=prompt + "\n\n=== TRANSCRIPT ===\n" + transcript,
                 # This one setting is "structured output": the model is told
-                # its reply must be valid JSON, not prose. That's what lets
-                # the app edit field-by-field instead of showing a wall of text.
+                # its reply must be valid JSON, not prose.
                 config={"response_mime_type": "application/json"},
             )
             return json.loads(response.text)
@@ -73,14 +82,14 @@ def analyze(transcript: str, api_key: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# EXPORT HELPERS — pure functions (data in -> text out), easy to test
+# EXPORT HELPERS — pure functions (data in -> text out), unchanged from v1
 # ---------------------------------------------------------------------------
 def to_json(data: dict) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False)
 
 
 def to_markdown(data: dict) -> str:
-    """Rebuild the familiar Level-1 markdown layout from the edited data."""
+    """Rebuild the familiar Level-1 markdown layout from the data."""
     lines = ["# Requirements Analysis", ""]
     lines.append("## 1. Context Summary")
     lines += [f"- {b}" for b in data["context_summary"]]
@@ -114,11 +123,52 @@ def to_markdown(data: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# PAGE LAYOUT
+# DESIGN SYSTEM — badges & cards
+# Streamlit can't do Stitch-level visuals, so we inject a small CSS sheet
+# and render colored "chips" as styled HTML spans. Colors mirror the Stitch
+# design: green = ready, red = blocked/blocker, amber = needs clarification.
+# ---------------------------------------------------------------------------
+CSS = """
+<style>
+.badge {padding: 2px 10px; border-radius: 12px; font-size: 12px;
+        font-weight: 600; display: inline-block; white-space: nowrap;}
+.badge-ready    {background: #e6f4ea; color: #137333;}
+.badge-blocked  {background: #fce8e6; color: #c5221f;}
+.badge-clarify  {background: #fef7e0; color: #b06000;}
+.badge-blocker  {background: #fce8e6; color: #c5221f;}
+.badge-normal   {background: #e8eaed; color: #3c4043;}
+.tag-stated     {background: #e8f0fe; color: #1a56db;}
+.tag-inferred   {background: #f3e8fd; color: #9333c0;}
+.level-chip     {background: #e8f0fe; color: #1a56db;}
+.chip-id        {background: #f1f3f4; color: #3c4043; font-family: monospace;}
+blockquote {margin: 4px 0; color: #5f6368; font-style: italic;}
+</style>
+"""
+
+
+def badge(text: str, css_class: str) -> str:
+    """One colored chip, e.g. badge('Ready', 'badge-ready')."""
+    return f'<span class="badge {css_class}">{text}</span>'
+
+
+def status_badge(status: str) -> str:
+    """Map a story status to its chip color."""
+    mapping = {
+        "Ready": "badge-ready",
+        "Blocked": "badge-blocked",
+        "Needs clarification": "badge-clarify",
+    }
+    return badge(status, mapping.get(status, "badge-normal"))
+
+
+# ---------------------------------------------------------------------------
+# PAGE SETUP
 # ---------------------------------------------------------------------------
 st.set_page_config(page_title="AI Requirements Assistant", layout="wide")
+st.markdown(CSS, unsafe_allow_html=True)   # inject the badge styles once
+
 st.title("AI Requirements Assistant")
-st.caption("Paste a messy stakeholder transcript → get structured BA artifacts → edit → export.")
+st.caption("Paste a messy stakeholder transcript → get structured BA artifacts → review → export.")
 
 # --- API key: Streamlit Cloud secret first, manual entry as backup ---------
 try:
@@ -135,98 +185,274 @@ with st.sidebar:
         help="Free key from aistudio.google.com. On Streamlit Cloud this is stored safely in Secrets instead.",
     )
     st.markdown("---")
-    st.caption("Prompt version: v0.4 · Model: " + MODEL_NAME)
-
-# --- STEP 1: input -----------------------------------------------------------
-uploaded = st.file_uploader("Upload a transcript (.txt / .md)", type=["txt", "md"])
-pasted = st.text_area("...or paste the transcript here", height=200)
-
-transcript = ""
-if uploaded is not None:
-    transcript = uploaded.read().decode("utf-8")
-elif pasted.strip():
-    transcript = pasted.strip()
-
-# --- STEP 2: run the analysis -------------------------------------------------
-if st.button("Analyze transcript", type="primary", disabled=not transcript):
-    if not api_key:
-        st.error("Add your Gemini API key in the sidebar first (free at aistudio.google.com).")
-        st.stop()
-    with st.spinner("Analyzing... (10–30 seconds; auto-retries up to 2× if Gemini is busy)"):
-        try:
-            result = analyze(transcript, api_key)
-            st.session_state["result"] = result
-        except json.JSONDecodeError:
-            st.error("The AI reply wasn't valid JSON. Click Analyze once more — if it repeats, tell your coach.")
-            st.stop()
-        except Exception as e:
-            st.error(f"Something went wrong calling the API: {e}")
-            st.stop()
-
-# --- STEP 3: editable display -------------------------------------------------
-# Everything below reads from st.session_state, so your edits survive reruns.
-if "result" in st.session_state:
-    data = st.session_state["result"]
-    st.success("Analysis complete — every field below is editable before export.")
-
-    st.subheader("1 · Context Summary")
-    for i, bullet in enumerate(data["context_summary"]):
-        data["context_summary"][i] = st.text_input(f"Bullet {i+1}", value=bullet, key=f"cs_{i}")
-
-    st.subheader("2 · User Stories")
-    for i, s in enumerate(data["user_stories"]):
-        with st.expander(f"{s['id']} — {s['story'][:70]}...", expanded=False):
-            s["story"] = st.text_area("Story", s["story"], key=f"st_{i}")
-            s["source_quote"] = st.text_area("Source quote", s["source_quote"], key=f"sq_{i}")
-            s["owner"] = st.text_input("Owner/POC", s["owner"], key=f"ow_{i}")
-            current = s["status"] if s["status"] in STATUS_OPTIONS else STATUS_OPTIONS[2]
-            s["status"] = st.selectbox("Status", STATUS_OPTIONS, index=STATUS_OPTIONS.index(current), key=f"ss_{i}")
-
-    st.subheader("3 · Acceptance Criteria")
-    for i, ac in enumerate(data["acceptance_criteria"]):
-        joined = "\n".join(ac["criteria"])
-        edited = st.text_area(f"{ac['story_id']} — one criterion per line", joined, key=f"ac_{i}", height=120)
-        ac["criteria"] = [line for line in edited.splitlines() if line.strip()]
-
-    st.subheader("4 · Business Rules & Constraints")
-    edited = st.text_area("One rule per line", "\n".join(data["business_rules"]), key="br", height=140)
-    data["business_rules"] = [line for line in edited.splitlines() if line.strip()]
-
-    st.subheader("5 · Edge Cases")
-    for i, e in enumerate(data["edge_cases"]):
-        col1, col2 = st.columns([1, 5])
-        e["tag"] = col1.selectbox("Tag", ["stated", "inferred"],
-                                  index=0 if e["tag"] == "stated" else 1, key=f"et_{i}")
-        e["description"] = col2.text_input("Edge case", e["description"], key=f"ed_{i}")
-
-    st.subheader("6 · Open Questions")
-    for i, q in enumerate(data["open_questions"]):
-        with st.expander(f"{q['id']} — {q['question'][:70]}...", expanded=False):
-            q["question"] = st.text_area("Question", q["question"], key=f"q_{i}")
-            q["quote"] = st.text_area("Source quote", q["quote"], key=f"qq_{i}")
-            q["speaker"] = st.text_input("Speaker", q["speaker"], key=f"qs_{i}")
-            q["blocking"] = st.checkbox("Blocking", value=q["blocking"], key=f"qb_{i}")
-            q["follow_up"] = st.text_area("Follow-up action", q["follow_up"], key=f"qf_{i}")
-
-    st.subheader("7 · Assumptions & Risks")
-    for i, a in enumerate(data["assumptions"]):
-        with st.expander(f"({a['level']}) {a['assumption'][:70]}...", expanded=False):
-            a["assumption"] = st.text_area("Assumption", a["assumption"], key=f"as_{i}")
-            a["level"] = st.selectbox("Level", ["Assumable", "Minor"],
-                                      index=0 if a["level"] == "Assumable" else 1, key=f"al_{i}")
-            a["risk_if_wrong"] = st.text_area("Risk if wrong", a["risk_if_wrong"], key=f"ar_{i}")
-
-    st.subheader("8 · Out of Scope")
-    edited = st.text_area("One item per line", "\n".join(data["out_of_scope"]), key="oos", height=100)
-    data["out_of_scope"] = [line for line in edited.splitlines() if line.strip()]
-
-    with st.expander("View the raw JSON the AI returned (the structured output itself)"):
-        st.json(data)
-
-    # --- STEP 4: export -------------------------------------------------------
+    # Edit mode: cards are for reviewing; editing uses the classic fields.
+    edit_mode = st.toggle("Edit mode", value=False,
+                          help="Switch from card view to editable fields. Your edits are what gets exported.")
     st.markdown("---")
-    col1, col2 = st.columns(2)
-    col1.download_button("Download JSON", to_json(data),
-                         file_name="requirements.json", mime="application/json")
-    col2.download_button("Download Markdown", to_markdown(data),
-                         file_name="requirements.md", mime="text/markdown")
+    st.caption(f"Prompt version: v0.4 · Model: {MODEL_NAME}")
+    st.caption("Design: Tier 1 (Stitch reference, adapted to Streamlit)")
+
+
+# ---------------------------------------------------------------------------
+# STEP 1 + 2 — left column: input, word counter, sample loader, Analyze
+# ---------------------------------------------------------------------------
+left, right = st.columns([1, 2], gap="large")
+
+# Session state needs a home for the pasted text BEFORE any widget uses it,
+# so the "Load sample" and "Clear" buttons can set it safely.
+if "pasted_text" not in st.session_state:
+    st.session_state["pasted_text"] = ""
+
+
+def load_sample():
+    """Demo mode: fill the box with the safe synthetic sample transcript.
+
+    SAFETY RULE (coach's): this must NEVER load T1/T2/T3 — the trap
+    transcripts. Publishing a planted trap would contaminate the test set.
+    """
+    st.session_state["pasted_text"] = SAMPLE_PATH.read_text(encoding="utf-8")
+
+
+def clear_input():
+    """Anti-contamination rule learned from the T2 incident: stale text in
+    the box once mixed two transcripts into one garbage output. Clear wipes
+    it. Cheap button, prevents an expensive failure."""
+    st.session_state["pasted_text"] = ""
+
+
+with left:
+    st.subheader("Stakeholder Transcript")
+
+    uploaded = st.file_uploader(
+        "Upload a transcript (.txt / .md)",
+        type=["txt", "md"],
+        label_visibility="collapsed",
+    )
+    st.caption("…or paste below")
+    st.text_area(
+        "Paste the transcript here",
+        key="pasted_text",
+        height=380,
+        label_visibility="collapsed",
+        placeholder="Paste the raw stakeholder transcript, notes, or email thread here…",
+    )
+
+    # Upload wins over paste if both exist — explicit, no silent merging.
+    transcript = ""
+    if uploaded is not None:
+        transcript = uploaded.read().decode("utf-8")
+    elif st.session_state["pasted_text"].strip():
+        transcript = st.session_state["pasted_text"].strip()
+
+    # Word counter: a small signal that the app "sees" the input.
+    st.caption(f"📝 {len(transcript.split())} words")
+
+    btn_cols = st.columns(3)
+    btn_cols[0].button(
+        "Load sample",
+        on_click=load_sample,
+        help="Fills the box with a safe synthetic transcript — perfect for demos.",
+    )
+    btn_cols[1].button("Clear input", on_click=clear_input)
+    analyze_clicked = btn_cols[2].button(
+        "Analyze",
+        type="primary",
+        disabled=not transcript,
+    )
+
+    if analyze_clicked:
+        if not api_key:
+            st.error("Add your Gemini API key in the sidebar first (free at aistudio.google.com).")
+            st.stop()
+        with st.spinner("Analyzing… (10–30 seconds; auto-retries up to 2× if Gemini is busy)"):
+            try:
+                st.session_state["result"] = analyze(transcript, api_key)
+            except json.JSONDecodeError:
+                st.error("The AI reply wasn't valid JSON. Click Analyze once more — if it repeats, tell your coach.")
+                st.stop()
+            except Exception as e:
+                st.error(f"Something went wrong calling the API: {e}")
+                st.stop()
+
+
+# ---------------------------------------------------------------------------
+# STEP 3 — right column: the 6 tabs of artifacts
+# ---------------------------------------------------------------------------
+def show_story_card(s: dict, data: dict, idx: int):
+    """One user story as a card: status badge, story, source quote, owner,
+    and its acceptance criteria folded underneath."""
+    status_class = {
+        "Ready": "badge-ready",
+        "Blocked": "badge-blocked",
+        "Needs clarification": "badge-clarify",
+    }.get(s["status"], "badge-normal")
+
+    st.markdown(
+        f'<span class="badge chip-id">{s["id"]}</span> '
+        f'<span class="badge {status_class}">{s["status"]}</span>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(f"**{s['story']}**")
+    st.markdown(f"> “{s['source_quote']}”", unsafe_allow_html=True)
+    st.caption(f"Owner: {s['owner']}")
+
+    # Acceptance criteria live with their story (design decision: ACs fold
+    # into story cards instead of being a separate tab).
+    acs = next((a for a in data["acceptance_criteria"] if a["story_id"] == s["id"]), None)
+    if acs and acs["criteria"]:
+        with st.expander(f"Acceptance Criteria · {len(acs['criteria'])}"):
+            for c in acs["criteria"]:
+                st.markdown(f"- {c}")
+    elif edit_mode:
+        st.caption("No acceptance criteria extracted for this story.")
+
+
+with right:
+    if "result" in st.session_state and st.session_state["result"]:
+        data = st.session_state["result"]
+
+        if edit_mode:
+            st.warning("Edit mode — changes here are what exports. Switch back to review as cards.")
+
+        tabs = st.tabs([
+            "Context Summary", "User Stories", "Business Rules",
+            "Edge Cases", "Open Questions", "Assumptions",
+        ])
+
+        # --- TAB 1: Context Summary ---------------------------------------
+        with tabs[0]:
+            if edit_mode:
+                for i, bullet in enumerate(data["context_summary"]):
+                    data["context_summary"][i] = st.text_input(
+                        f"Bullet {i+1}", value=bullet, key=f"cs_{i}")
+            else:
+                st.subheader("Context Summary")
+                for b in data["context_summary"]:
+                    st.markdown(f"- {b}")
+                st.divider()
+                st.subheader("Out of Scope")
+                for o in data["out_of_scope"]:
+                    st.markdown(f"- {o}")
+            if edit_mode:
+                edited = st.text_area("Out of scope — one item per line",
+                                      "\n".join(data["out_of_scope"]),
+                                      key="oos", height=100)
+                data["out_of_scope"] = [l for l in edited.splitlines() if l.strip()]
+
+        # --- TAB 2: User Stories ------------------------------------------
+        with tabs[1]:
+            counts = {opt: sum(1 for s in data["user_stories"] if s["status"] == opt)
+                      for opt in STATUS_OPTIONS}
+            if edit_mode:
+                for i, s in enumerate(data["user_stories"]):
+                    with st.expander(f"{s['id']} — {s['story'][:70]}", expanded=False):
+                        s["story"] = st.text_area("Story", s["story"], key=f"st_{i}")
+                        s["source_quote"] = st.text_area("Source quote", s["source_quote"], key=f"sq_{i}")
+                        s["owner"] = st.text_input("Owner/POC", s["owner"], key=f"ow_{i}")
+                        current = s["status"] if s["status"] in STATUS_OPTIONS else STATUS_OPTIONS[2]
+                        s["status"] = st.selectbox("Status", STATUS_OPTIONS,
+                                                   index=STATUS_OPTIONS.index(current), key=f"ss_{i}")
+                st.markdown("#### Acceptance Criteria")
+                for i, ac in enumerate(data["acceptance_criteria"]):
+                    joined = "\n".join(ac["criteria"])
+                    edited = st.text_area(f"{ac['story_id']} — one criterion per line",
+                                          joined, key=f"ac_{i}", height=120)
+                    ac["criteria"] = [l for l in edited.splitlines() if l.strip()]
+            else:
+                st.subheader(f"{len(data['user_stories'])} User Stories Extracted")
+                # Filter chips: click a status to see only those stories.
+                flt = st.segmented_control(
+                    "Filter", ["All"] + STATUS_OPTIONS, default="All",
+                    format_func=lambda o: f"{o} ({counts.get(o, 0)})" if o != "All" else f"All ({len(data['user_stories'])})",
+                    label_visibility="collapsed",
+                )
+                shown = [s for s in data["user_stories"] if flt == "All" or s["status"] == flt]
+                if not shown:
+                    st.info(f"No stories with status “{flt}”.")
+                for i, s in enumerate(shown):
+                    with st.container(border=True):
+                        show_story_card(s, data, i)
+
+        # --- TAB 3: Business Rules ----------------------------------------
+        with tabs[2]:
+            if edit_mode:
+                edited = st.text_area("One rule per line",
+                                      "\n".join(data["business_rules"]),
+                                      key="br", height=160)
+                data["business_rules"] = [l for l in edited.splitlines() if l.strip()]
+            else:
+                st.subheader(f"Business Rules ({len(data['business_rules'])} Defined)")
+                for i, r in enumerate(data["business_rules"]):
+                    with st.container(border=True):
+                        st.markdown(f'<span class="badge chip-id">BR-{i+1:02d}</span>', unsafe_allow_html=True)
+                        st.markdown(r)
+
+        # --- TAB 4: Edge Cases --------------------------------------------
+        with tabs[3]:
+            if edit_mode:
+                for i, e in enumerate(data["edge_cases"]):
+                    c1, c2 = st.columns([1, 5])
+                    e["tag"] = c1.selectbox("Tag", ["stated", "inferred"],
+                                            index=0 if e["tag"] == "stated" else 1, key=f"et_{i}")
+                    e["description"] = c2.text_input("Edge case", e["description"], key=f"ed_{i}")
+            else:
+                st.subheader(f"Identified Edge Cases ({len(data['edge_cases'])})")
+                st.caption("stated = found in the transcript · inferred = AI's reasoning beyond the text")
+                for e in data["edge_cases"]:
+                    with st.container(border=True):
+                        tag_class = "tag-stated" if e["tag"] == "stated" else "tag-inferred"
+                        st.markdown(f'<span class="badge {tag_class}">{e["tag"]}</span>', unsafe_allow_html=True)
+                        st.markdown(e["description"])
+
+        # --- TAB 5: Open Questions ----------------------------------------
+        with tabs[4]:
+            if edit_mode:
+                for i, q in enumerate(data["open_questions"]):
+                    with st.expander(f"{q['id']} — {q['question'][:70]}", expanded=False):
+                        q["question"] = st.text_area("Question", q["question"], key=f"q_{i}")
+                        q["quote"] = st.text_area("Source quote", q["quote"], key=f"qq_{i}")
+                        q["speaker"] = st.text_input("Speaker", q["speaker"], key=f"qs_{i}")
+                        q["blocking"] = st.checkbox("Blocking", value=q["blocking"], key=f"qb_{i}")
+                        q["follow_up"] = st.text_area("Follow-up action", q["follow_up"], key=f"qf_{i}")
+            else:
+                n_blocking = sum(1 for q in data["open_questions"] if q["blocking"])
+                st.subheader(f"Open Stakeholder Questions ({len(data['open_questions'])})")
+                if n_blocking:
+                    st.error(f"⚠️ {n_blocking} blocking question(s) — these hold their related stories as Blocked.")
+                for q in data["open_questions"]:
+                    with st.container(border=True):
+                        sev = badge("Blocker", "badge-blocker") if q["blocking"] else badge("Normal", "badge-normal")
+                        st.markdown(f'<span class="badge chip-id">{q["id"]}</span> {sev}', unsafe_allow_html=True)
+                        st.markdown(f"**{q['question']}**")
+                        st.markdown(f"> “{q['quote']}” — *{q['speaker']}*", unsafe_allow_html=True)
+                        st.caption(f"Follow-up: {q['follow_up']}")
+
+        # --- TAB 6: Assumptions -------------------------------------------
+        with tabs[5]:
+            if edit_mode:
+                for i, a in enumerate(data["assumptions"]):
+                    with st.expander(f"({a['level']}) {a['assumption'][:70]}", expanded=False):
+                        a["assumption"] = st.text_area("Assumption", a["assumption"], key=f"as_{i}")
+                        a["level"] = st.selectbox("Level", ["Assumable", "Minor"],
+                                                  index=0 if a["level"] == "Assumable" else 1, key=f"al_{i}")
+                        a["risk_if_wrong"] = st.text_area("Risk if wrong", a["risk_if_wrong"], key=f"ar_{i}")
+            else:
+                st.subheader(f"Assumptions & Risks ({len(data['assumptions'])})")
+                for a in data["assumptions"]:
+                    with st.container(border=True):
+                        st.markdown(f'<span class="badge level-chip">{a["level"]}</span>', unsafe_allow_html=True)
+                        st.markdown(f"**{a['assumption']}**")
+                        st.caption(f"Risk if wrong: {a['risk_if_wrong']}")
+
+        # --- STEP 4: export ------------------------------------------------
+        st.divider()
+        exp = st.columns(3)
+        exp[0].download_button("Export JSON", to_json(data),
+                               file_name="requirements.json", mime="application/json")
+        exp[1].download_button("Export Markdown", to_markdown(data),
+                               file_name="requirements.md", mime="text/markdown")
+        with exp[2].expander("Raw JSON"):
+            st.json(data)
+    else:
+        st.info("👈 Paste or upload a transcript on the left and click **Analyze** — "
+                "or press **Load sample** to see a full demo instantly.")
