@@ -421,7 +421,13 @@ with right:
                 unsafe_allow_html=True,
             )
             if u or m:
-                st.caption("Mis-cited = quote exists but lines are wrong · Unverified = quote not found in the source (possible hallucination)")
+                # Name the flagged items explicitly — a finding the user
+                # can't locate is a finding wasted (PO feedback, v3.0.1).
+                flagged = [f"**{k}** ({'mis-cited' if v == 'miscited' else 'unverified'})"
+                           for k, v in verdicts.items() if v != "verified"]
+                st.caption("Flagged items: " + ", ".join(flagged) +
+                           " — Mis-cited = quote exists but lines are wrong · "
+                           "Unverified = quote not found in the source (possible hallucination)")
 
         tabs = st.tabs([
             "Context Summary", "User Stories", "Business Rules",
