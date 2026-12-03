@@ -31,7 +31,7 @@ from google import genai
 MODEL_NAME = "gemini-3.8-flash"
 
 # These files must sit in the same folder as this app.
-PROMPT_PATH = Path(__file__).parent / "prompt_v05.txt"
+PROMPT_PATH = Path(__file__).parent / "prompt_v051.txt"
 SAMPLE_PATH = Path(__file__).parent / "sample_transcript.txt"
 
 STATUS_OPTIONS = ["Ready", "Blocked", "Needs clarification"]
@@ -81,7 +81,18 @@ def analyze(transcript: str, api_key: str) -> dict:
             raise                             # broken JSON is not an overload
         except Exception as e:
             last_error = e
-            if "503" not in str(e) and "UNAVAILABLE" not in str(e):
+            msg = str(e)
+            # 429 = daily quota exhausted. NOT temporary (unlike 503), so
+            # never retry it — and never show users the raw API dump.
+            # (v3.0.2, learned live when the free tier hit its 20/day cap.)
+            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                raise RuntimeError(
+                    "Daily free AI quota is used up (Google allows ~20 free "
+                    "requests per day). It resets within a few hours — try "
+                    "again later or tomorrow. Demo tip: run Load sample after "
+                    "the reset, or share outputs exported from earlier runs."
+                ) from e
+            if "503" not in msg and "UNAVAILABLE" not in msg:
                 raise                         # only retry temporary overloads
 
     raise RuntimeError(
@@ -253,7 +264,7 @@ with st.sidebar:
     edit_mode = st.toggle("Edit mode", value=False,
                           help="Switch from card view to editable fields. Your edits are what gets exported.")
     st.markdown("---")
-    st.caption(f"Prompt version: v0.5 (traceability) · Model: {MODEL_NAME}")
+    st.caption(f"Prompt version: v0.5.1 (no-splice) · Model: {MODEL_NAME}")
     st.caption("Design: Tier 1 (Stitch reference, adapted to Streamlit)")
 
 
